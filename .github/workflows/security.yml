@@ -18,10 +18,11 @@ name: security
 #    without the agent merges only if the decision says so AND fixed rules hold (small change, no workflow / dependency /
 #    build-script / install-script files, CI green).
 #
-# What the agent cannot do, in any job: set a variable for a later step (`GITHUB_ENV` and `GITHUB_PATH` are turned aside in the
-# jobs that run it with a shell, so an injected BASH_ENV cannot reach the step that holds the token), or merge by itself where a
-# later step decides. What it can still do is talk to the network, so an injection that makes it run code can leak its API key:
-# treat the key as disposable and rotate it when a pull request from a stranger looks like it tried.
+# What the agent cannot do, in any job: set a variable for a later step (`GITHUB_ENV` and `GITHUB_PATH` are turned aside, so an
+# ordinary write goes to a file nobody reads, and the runner's own file-command files are emptied at the end of every agent step,
+# so an injected BASH_ENV cannot reach the step that holds the token), or merge by itself where a later step decides. What it can
+# still do is talk to the network and read files, so an injection that makes it run code can leak its API key: treat the key as
+# disposable and rotate it when a pull request from a stranger looks like it tried.
 # 3. Once a week (a weekday and hour of its own per repository, so the usage is spread over the week), and by hand: the agent
 #    merges the open Dependabot pull requests whose checks pass, handles the open Dependabot alerts, reads the whole repository,
 #    fixes the vulnerabilities, opens a pull request and merges it once the checks pass. A first step decides in a few seconds
@@ -132,6 +133,11 @@ jobs:
                       --tools "read,grep,find,ls,edit,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
                       "$PROMPT"
+                  # The runner keeps its own path to the GITHUB_ENV / GITHUB_PATH files: redirecting those variables in this
+                  # shell only changes where the agent writes, not where the runner reads. Empty the step's file-command files
+                  # so that whatever the agent put there is not applied to a later step (an injected BASH_ENV would run code in
+                  # the step that holds the token).
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
             # The head is a fix that an earlier run of this job pushed (that run was cancelled by the push): this run only verifies the
             # fix and decides, it changes nothing.
             - name: "Fix of an earlier run: verify and decide (pi, opencode-go deepseek-v4.1-flash)"
@@ -162,6 +168,8 @@ jobs:
                       --tools "read,grep,find,ls,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
                       "$PROMPT"
+                  # Do not let the agent set the environment of a later step (see the review step above).
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
             - name: Merge if the review found nothing left and the pull request looks finished
               env:
                   GH_TOKEN: ${{ secrets.WEEKLY_SECURITY_TOKEN }}
@@ -298,6 +306,9 @@ jobs:
                       "$PROMPT" >"$RUNNER_TEMP/pi-output.log"
                   # The output is not printed: an injected answer could contain the key from the environment.
                   echo "agent output written to $RUNNER_TEMP/pi-output.log"
+                  # The agent has no shell but it can list and write files, so it could write the runner's own GITHUB_ENV file
+                  # directly. Empty the step's file-command files: nothing it wrote there reaches the step with the token.
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
             - name: Post the comment of the judgement
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -455,3 +466,5 @@ jobs:
                       --tools "read,grep,find,ls,edit,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
                       "$PROMPT"
+                  # Do not let the agent set the environment of a later step (see the review step above).
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
