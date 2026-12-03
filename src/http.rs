@@ -47,9 +47,15 @@ impl Http for Ureq {
         match req.call() {
             Ok(r) => {
                 let status = r.status();
-                Ok(Response { status, body: r.into_string()? })
+                Ok(Response {
+                    status,
+                    body: r.into_string()?,
+                })
             }
-            Err(ureq::Error::Status(code, r)) => Ok(Response { status: code, body: r.into_string().unwrap_or_default() }),
+            Err(ureq::Error::Status(code, r)) => Ok(Response {
+                status: code,
+                body: r.into_string().unwrap_or_default(),
+            }),
             Err(e) => Err(anyhow!(e)),
         }
     }

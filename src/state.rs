@@ -49,9 +49,13 @@ impl State {
 
     pub fn load(path: &Path) -> Result<State> {
         let mut s: State = match std::fs::read_to_string(path) {
-            Ok(t) => serde_json::from_str(&t).with_context(|| format!("状態ファイルが壊れています: {}", path.display()))?,
+            Ok(t) => serde_json::from_str(&t)
+                .with_context(|| format!("状態ファイルが壊れています: {}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
-            Err(e) => return Err(e).with_context(|| format!("状態ファイルを読めません: {}", path.display())),
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("状態ファイルを読めません: {}", path.display()))
+            }
         };
         s.path = path.to_path_buf();
         Ok(s)
@@ -72,18 +76,21 @@ impl State {
 pub fn default_state_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("gh-updater")
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into()))
+            .join("gh-updater")
     }
     #[cfg(target_os = "macos")]
     {
-        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join("Library/Application Support/gh-updater")
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+            .join("Library/Application Support/gh-updater")
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if std::env::var("USER").map(|u| u == "root").unwrap_or(false) {
             PathBuf::from("/var/lib/gh-updater")
         } else {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/state/gh-updater")
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                .join(".local/state/gh-updater")
         }
     }
 }
@@ -94,7 +101,8 @@ mod tests {
 
     #[test]
     fn old_state_without_start_pending_still_loads() {
-        let dir = std::env::temp_dir().join(format!("gh-updater-state-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gh-updater-state-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.json");
         std::fs::write(&path, r#"{"targets":{"a":{"sha256":"x","tag":"latest"}}}"#).unwrap();

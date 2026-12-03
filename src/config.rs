@@ -71,7 +71,10 @@ pub struct GitlabProvider {
 
 impl Default for GitlabProvider {
     fn default() -> Self {
-        GitlabProvider { token: String::new(), host: default_gitlab_host() }
+        GitlabProvider {
+            token: String::new(),
+            host: default_gitlab_host(),
+        }
     }
 }
 
@@ -202,8 +205,10 @@ pub enum Service {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("設定を読めません: {}", path.display()))?;
-        let cfg: Config = toml::from_str(&text).with_context(|| format!("設定の文法エラー: {}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("設定を読めません: {}", path.display()))?;
+        let cfg: Config = toml::from_str(&text)
+            .with_context(|| format!("設定の文法エラー: {}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -219,7 +224,10 @@ impl Config {
             if let Some(p) = s.provider.as_deref() {
                 match Kind::parse(p) {
                     Some(k) if k == kind => {}
-                    Some(_) => bail!("source.{name}: provider \"{p}\" と kind \"{}\" が食い違っています", kind.as_str()),
+                    Some(_) => bail!(
+                        "source.{name}: provider \"{p}\" と kind \"{}\" が食い違っています",
+                        kind.as_str()
+                    ),
                     None => bail!("source.{name}: provider \"{p}\" は未対応 (github / gitlab)"),
                 }
             }
@@ -228,7 +236,9 @@ impl Config {
             }
             match kind {
                 Kind::Github => {
-                    let repo = s.repo.as_deref().with_context(|| format!("source.{name}: kind = \"github\" には repo が必要です"))?;
+                    let repo = s.repo.as_deref().with_context(|| {
+                        format!("source.{name}: kind = \"github\" には repo が必要です")
+                    })?;
                     if !repo.contains('/') {
                         bail!("source.{name}: repo は owner/repo 形式にしてください");
                     }
@@ -236,11 +246,15 @@ impl Config {
                         bail!("source.{name}: kind = \"github\" では project ではなく repo を使ってください");
                     }
                     if s.tag.is_some() {
-                        bail!("source.{name}: kind = \"github\" のタグは release で指定してください");
+                        bail!(
+                            "source.{name}: kind = \"github\" のタグは release で指定してください"
+                        );
                     }
                 }
                 Kind::Gitlab => {
-                    let project = s.project.as_deref().with_context(|| format!("source.{name}: kind = \"gitlab\" には project が必要です"))?;
+                    let project = s.project.as_deref().with_context(|| {
+                        format!("source.{name}: kind = \"gitlab\" には project が必要です")
+                    })?;
                     if !project.contains('/') {
                         bail!("source.{name}: project は group/project 形式にしてください");
                     }
@@ -264,7 +278,11 @@ impl Config {
                 bail!("target \"{}\" が重複しています", t.name);
             }
             if !self.source.contains_key(&t.source) {
-                bail!("target \"{}\": source \"{}\" が定義されていません", t.name, t.source);
+                bail!(
+                    "target \"{}\": source \"{}\" が定義されていません",
+                    t.name,
+                    t.source
+                );
             }
             if t.copy.is_empty() {
                 bail!("target \"{}\": copy が空です", t.name);
@@ -278,7 +296,9 @@ impl Config {
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim();
     let (num, unit) = s.split_at(s.len().saturating_sub(1));
-    let n: u64 = num.parse().with_context(|| format!("時間の指定が不正です: {s:?}"))?;
+    let n: u64 = num
+        .parse()
+        .with_context(|| format!("時間の指定が不正です: {s:?}"))?;
     let secs = match unit {
         "s" => n,
         "m" => n * 60,
@@ -298,11 +318,23 @@ pub fn detect_platform() -> &'static str {
         "windows-x64"
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "x86_64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "x86_64"
+    )) {
         "linux-x64-musl"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "aarch64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "aarch64"
+    )) {
         "linux-arm64-musl"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "riscv64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "riscv64"
+    )) {
         "linux-riscv64-musl"
     } else {
         "unsupported"
@@ -325,7 +357,12 @@ mod tests {
 
     #[test]
     fn real_config_files_parse() {
-        for f in ["updater.mac.toml", "updater.windows.toml", "updater.nanokvm.toml", "updater.webarena.toml"] {
+        for f in [
+            "updater.mac.toml",
+            "updater.windows.toml",
+            "updater.nanokvm.toml",
+            "updater.webarena.toml",
+        ] {
             let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(f);
             Config::load(&p).unwrap_or_else(|e| panic!("{f}: {e:#}"));
         }

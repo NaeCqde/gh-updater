@@ -56,7 +56,11 @@ impl Gitlab {
 
     /// HTTP 層を差し替えて作る (テスト用)。
     pub fn with_http(http: Box<dyn Http>, token: &str, host: &str) -> Self {
-        Gitlab { http, host: normalize_host(host), token: token.trim().to_string() }
+        Gitlab {
+            http,
+            host: normalize_host(host),
+            token: token.trim().to_string(),
+        }
     }
 
     fn api(&self, path: &str) -> String {
@@ -75,12 +79,17 @@ impl Gitlab {
     fn get_json(&self, url: &str) -> Result<String> {
         let mut headers = vec![("Accept", "application/json")];
         headers.extend(self.token_headers());
-        let resp = self.http.get(url, &headers).with_context(|| format!("通信失敗: {url}"))?;
+        let resp = self
+            .http
+            .get(url, &headers)
+            .with_context(|| format!("通信失敗: {url}"))?;
         match resp.status {
             200..=299 => Ok(resp.body),
             401 => bail!("401: 認証エラー (provider.gitlab.token を確認してください): {url}"),
             403 => bail!("403: アクセスが拒否されました (非公開ならトークンが必要): {url}"),
-            404 => bail!("404: プロジェクト/リリースが見つかりません (非公開ならトークンが必要): {url}"),
+            404 => bail!(
+                "404: プロジェクト/リリースが見つかりません (非公開ならトークンが必要): {url}"
+            ),
             code => bail!("HTTP {code}: {url}"),
         }
     }
@@ -90,12 +99,20 @@ impl Gitlab {
         let project = project(src)?;
         let api: ApiRelease = match src.tag() {
             Some(tag) => {
-                let url = self.api(&format!("/projects/{}/releases/{}", encode(project), encode(tag)));
+                let url = self.api(&format!(
+                    "/projects/{}/releases/{}",
+                    encode(project),
+                    encode(tag)
+                ));
                 serde_json::from_str(&self.get_json(&url)?).context("リリース情報の解析に失敗")?
             }
             None => {
-                let url = self.api(&format!("/projects/{}/releases?order_by=released_at&sort=desc&per_page=1", encode(project)));
-                let list: Vec<ApiRelease> = serde_json::from_str(&self.get_json(&url)?).context("リリース情報の解析に失敗")?;
+                let url = self.api(&format!(
+                    "/projects/{}/releases?order_by=released_at&sort=desc&per_page=1",
+                    encode(project)
+                ));
+                let list: Vec<ApiRelease> = serde_json::from_str(&self.get_json(&url)?)
+                    .context("リリース情報の解析に失敗")?;
                 match list.into_iter().next() {
                     Some(r) => r,
                     None => bail!("最新のリリースがありません: プロジェクト {project}"),
@@ -119,7 +136,10 @@ impl Gitlab {
                 direct_asset_path: l.direct_asset_path.clone(),
             })
             .collect();
-        Release { tag_name: api.tag_name, assets }
+        Release {
+            tag_name: api.tag_name,
+            assets,
+        }
     }
 
     /// ダウンロードに使う URL。`url` はそのまま使う。無い場合だけ `direct_asset_path` から
@@ -129,8 +149,17 @@ impl Gitlab {
         if !url.is_empty() {
             return url.to_string();
         }
-        let path = link.direct_asset_path.as_deref().unwrap_or("").trim_start_matches('/');
-        self.api(&format!("/projects/{}/releases/{}/downloads/{}", encode(project), encode(tag), encode(path)))
+        let path = link
+            .direct_asset_path
+            .as_deref()
+            .unwrap_or("")
+            .trim_start_matches('/');
+        self.api(&format!(
+            "/projects/{}/releases/{}/downloads/{}",
+            encode(project),
+            encode(tag),
+            encode(path)
+        ))
     }
 
     fn is_api_url(&self, url: &str) -> bool {
@@ -142,9 +171,16 @@ impl Gitlab {
         let link = self.select_asset(rel, &sum_name).map_err(|_| {
             anyhow!("{} の SHA-256 が取得できません (GitLab は digest を返さないため、同じリリースに {sum_name} の資産リンクが必要です)", asset.name)
         })?;
-        let url = link.url.as_deref().with_context(|| format!("{sum_name} の URL がありません"))?;
+        let url = link
+            .url
+            .as_deref()
+            .with_context(|| format!("{sum_name} の URL がありません"))?;
         let text = self.get_small(url)?;
-        let h = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let h = text
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
             bail!("{sum_name} の形式が不正です");
         }
@@ -155,7 +191,10 @@ impl Gitlab {
     fn get_small(&self, url: &str) -> Result<String> {
         let mut headers = vec![("Accept", "text/plain")];
         headers.extend(self.token_headers());
-        let resp = self.http.get(url, &headers).with_context(|| format!("通信失敗: {url}"))?;
+        let resp = self
+            .http
+            .get(url, &headers)
+            .with_context(|| format!("通信失敗: {url}"))?;
         if !(200..=299).contains(&resp.status) {
             bail!("HTTP {}: {url}", resp.status);
         }
@@ -179,15 +218,26 @@ impl Gitlab {
                 let body = r.into_string().unwrap_or_default();
                 match code {
                     404 => bail!("404: 資産が見つかりません (非公開ならトークンが必要): {url}"),
-                    401 | 403 => bail!("{code}: 認証のエラー: {}", body.chars().take(200).collect::<String>()),
+                    401 | 403 => bail!(
+                        "{code}: 認証のエラー: {}",
+                        body.chars().take(200).collect::<String>()
+                    ),
                     _ => bail!("HTTP {code}: {url}"),
                 }
             }
             Err(e) => return Err(anyhow!(e)).with_context(|| format!("通信失敗: {url}")),
         };
         if (300..400).contains(&resp.status()) {
-            let loc = resp.header("Location").ok_or_else(|| anyhow!("リダイレクト先がありません"))?.to_string();
-            let r = agent.get(&loc).call().map_err(|e| anyhow!("ダウンロード失敗: {}", e.to_string().split('?').next().unwrap_or("")))?;
+            let loc = resp
+                .header("Location")
+                .ok_or_else(|| anyhow!("リダイレクト先がありません"))?
+                .to_string();
+            let r = agent.get(&loc).call().map_err(|e| {
+                anyhow!(
+                    "ダウンロード失敗: {}",
+                    e.to_string().split('?').next().unwrap_or("")
+                )
+            })?;
             return Ok(r.into_reader());
         }
         Ok(resp.into_reader())
@@ -200,7 +250,8 @@ impl Gitlab {
             std::fs::create_dir_all(p)?;
         }
         let mut reader = self.open(url)?;
-        let mut file = std::fs::File::create(dest).with_context(|| format!("作成できません: {}", dest.display()))?;
+        let mut file = std::fs::File::create(dest)
+            .with_context(|| format!("作成できません: {}", dest.display()))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut total = 0u64;
@@ -217,11 +268,18 @@ impl Gitlab {
         let got = crate::github::hex(&hasher.finalize());
         if got != expected_sha256 {
             let _ = std::fs::remove_file(dest);
-            bail!("SHA-256 が一致しません ({}): 期待 {expected_sha256} / 実際 {got}", asset.name);
+            bail!(
+                "SHA-256 が一致しません ({}): 期待 {expected_sha256} / 実際 {got}",
+                asset.name
+            );
         }
         if asset.size != 0 && total != asset.size {
             let _ = std::fs::remove_file(dest);
-            bail!("サイズが一致しません ({}): 期待 {} / 実際 {total}", asset.name, asset.size);
+            bail!(
+                "サイズが一致しません ({}): 期待 {} / 実際 {total}",
+                asset.name,
+                asset.size
+            );
         }
         Ok(())
     }
@@ -232,12 +290,19 @@ impl Gitlab {
         rel.assets
             .iter()
             .find(|a| a.name == want)
-            .or_else(|| rel.assets.iter().find(|a| a.direct_asset_path.as_deref().is_some_and(|p| p.trim_start_matches('/') == want_path)))
             .or_else(|| {
                 rel.assets.iter().find(|a| {
-                    a.url
+                    a.direct_asset_path
                         .as_deref()
-                        .is_some_and(|u| u == want || (!want_path.is_empty() && u.ends_with(&format!("/{want_path}"))))
+                        .is_some_and(|p| p.trim_start_matches('/') == want_path)
+                })
+            })
+            .or_else(|| {
+                rel.assets.iter().find(|a| {
+                    a.url.as_deref().is_some_and(|u| {
+                        u == want
+                            || (!want_path.is_empty() && u.ends_with(&format!("/{want_path}")))
+                    })
                 })
             })
     }
@@ -250,7 +315,9 @@ impl Gitlab {
 }
 
 fn project(src: &Source) -> Result<&str> {
-    src.project.as_deref().context("kind = \"gitlab\" には project (group/project) が必要です")
+    src.project
+        .as_deref()
+        .context("kind = \"gitlab\" には project (group/project) が必要です")
 }
 
 /// `https://gitlab.com/` → `https://gitlab.com` (空なら既定のホスト)。
@@ -269,7 +336,9 @@ fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -294,15 +363,28 @@ mod tests {
     impl Fake {
         fn new(status: u16, body: &str) -> (Box<Fake>, Seen) {
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-            let fake = Box::new(Fake { status, body: body.to_string(), seen: seen.clone() });
+            let fake = Box::new(Fake {
+                status,
+                body: body.to_string(),
+                seen: seen.clone(),
+            });
             (fake, seen)
         }
     }
 
     impl Http for Fake {
         fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<crate::http::Response> {
-            self.seen.lock().unwrap().push((url.to_string(), headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
-            Ok(crate::http::Response { status: self.status, body: self.body.clone() })
+            self.seen.lock().unwrap().push((
+                url.to_string(),
+                headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            ));
+            Ok(crate::http::Response {
+                status: self.status,
+                body: self.body.clone(),
+            })
         }
     }
 
@@ -338,13 +420,17 @@ mod tests {
     fn picks_latest_release_and_asset_by_name() {
         let (http, seen) = Fake::new(200, RELEASES);
         let gl = Gitlab::with_http(http, "", "https://gitlab.com/");
-        let rel = gl.release(&source("mendevil/avatar-uploader", "app-linux", None)).unwrap();
+        let rel = gl
+            .release(&source("mendevil/avatar-uploader", "app-linux", None))
+            .unwrap();
         assert_eq!(rel.tag_name, "v1.4.2");
         let a = gl.select_asset(&rel, "app-linux").unwrap();
         assert_eq!(a.name, "app-linux");
         assert_eq!(
             a.url.as_deref(),
-            Some("https://gitlab.com/mendevil/avatar-uploader/-/releases/v1.4.2/downloads/app-linux")
+            Some(
+                "https://gitlab.com/mendevil/avatar-uploader/-/releases/v1.4.2/downloads/app-linux"
+            )
         );
         // 最新は released_at の降順で 1 件だけを取りに行く (プロジェクトはエンコードされる)
         let (url, headers) = &seen.lock().unwrap()[0];
@@ -357,31 +443,50 @@ mod tests {
 
     #[test]
     fn tag_lookup_is_url_encoded() {
-        let (http, seen) = Fake::new(200, r#"{"tag_name": "release/1.0", "assets": {"links": []}}"#);
+        let (http, seen) = Fake::new(
+            200,
+            r#"{"tag_name": "release/1.0", "assets": {"links": []}}"#,
+        );
         let gl = Gitlab::with_http(http, "", "https://gitlab.example.com");
-        let rel = gl.release(&source("group/sub/proj", "x", Some("release/1.0"))).unwrap();
+        let rel = gl
+            .release(&source("group/sub/proj", "x", Some("release/1.0")))
+            .unwrap();
         assert_eq!(rel.tag_name, "release/1.0");
-        assert_eq!(seen.lock().unwrap()[0].0, "https://gitlab.example.com/api/v4/projects/group%2Fsub%2Fproj/releases/release%2F1.0");
+        assert_eq!(
+            seen.lock().unwrap()[0].0,
+            "https://gitlab.example.com/api/v4/projects/group%2Fsub%2Fproj/releases/release%2F1.0"
+        );
     }
 
     #[test]
     fn direct_asset_path_builds_download_url() {
-        let (http, _) = Fake::new(200, r#"{"tag_name":"v2.0","assets":{"links":[{"name":"pkg","url":"","direct_asset_path":"/bin/app"}]}}"#);
+        let (http, _) = Fake::new(
+            200,
+            r#"{"tag_name":"v2.0","assets":{"links":[{"name":"pkg","url":"","direct_asset_path":"/bin/app"}]}}"#,
+        );
         let gl = Gitlab::with_http(http, "", "https://gitlab.com/");
-        let rel = gl.release(&source("group/proj", "bin/app", Some("v2.0"))).unwrap();
+        let rel = gl
+            .release(&source("group/proj", "bin/app", Some("v2.0")))
+            .unwrap();
         let a = gl.select_asset(&rel, "bin/app").unwrap();
         assert_eq!(
             a.url.as_deref(),
-            Some("https://gitlab.com/api/v4/projects/group%2Fproj/releases/v2.0/downloads/bin%2Fapp")
+            Some(
+                "https://gitlab.com/api/v4/projects/group%2Fproj/releases/v2.0/downloads/bin%2Fapp"
+            )
         );
     }
 
     #[test]
     fn url_is_used_as_is_when_present() {
-        let (http, _) =
-            Fake::new(200, r#"{"tag_name":"v2.0","assets":{"links":[{"name":"pkg","url":"https://example.com/x/y.zip","direct_asset_path":"/bin/app"}]}}"#);
+        let (http, _) = Fake::new(
+            200,
+            r#"{"tag_name":"v2.0","assets":{"links":[{"name":"pkg","url":"https://example.com/x/y.zip","direct_asset_path":"/bin/app"}]}}"#,
+        );
         let gl = Gitlab::with_http(http, "", "https://gitlab.com");
-        let rel = gl.release(&source("group/proj", "bin/app", Some("v2.0"))).unwrap();
+        let rel = gl
+            .release(&source("group/proj", "bin/app", Some("v2.0")))
+            .unwrap();
         // direct_asset_path で選んでも、ダウンロードは url をそのまま使う
         let a = gl.select_asset(&rel, "bin/app").unwrap();
         assert_eq!(a.url.as_deref(), Some("https://example.com/x/y.zip"));
@@ -406,7 +511,9 @@ mod tests {
     fn missing_asset_error_names_release_and_asset() {
         let (http, _) = Fake::new(200, RELEASES);
         let gl = Gitlab::with_http(http, "", "https://gitlab.com");
-        let rel = gl.release(&source("mendevil/avatar-uploader", "app-linux", None)).unwrap();
+        let rel = gl
+            .release(&source("mendevil/avatar-uploader", "app-linux", None))
+            .unwrap();
         let e = gl.select_asset(&rel, "nope").unwrap_err().to_string();
         assert!(e.contains("v1.4.2"), "{e}");
         assert!(e.contains("nope"), "{e}");
@@ -416,9 +523,15 @@ mod tests {
     fn token_header_only_when_set() {
         let (http, seen) = Fake::new(200, RELEASES);
         let gl = Gitlab::with_http(http, " s3cr3t ", "https://gitlab.com");
-        gl.release(&source("mendevil/avatar-uploader", "app-linux", None)).unwrap();
+        gl.release(&source("mendevil/avatar-uploader", "app-linux", None))
+            .unwrap();
         let headers = &seen.lock().unwrap()[0].1;
-        assert!(headers.iter().any(|(k, v)| k == "PRIVATE-TOKEN" && v == "s3cr3t"), "{headers:?}");
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "PRIVATE-TOKEN" && v == "s3cr3t"),
+            "{headers:?}"
+        );
     }
 
     #[test]
@@ -426,7 +539,11 @@ mod tests {
         struct Two(String, String);
         impl Http for Two {
             fn get(&self, url: &str, _h: &[(&str, &str)]) -> Result<crate::http::Response> {
-                let body = if url.ends_with(".sha256") { self.1.clone() } else { self.0.clone() };
+                let body = if url.ends_with(".sha256") {
+                    self.1.clone()
+                } else {
+                    self.0.clone()
+                };
                 Ok(crate::http::Response { status: 200, body })
             }
         }
@@ -434,7 +551,11 @@ mod tests {
             {"name":"app","url":"https://example.com/app"},
             {"name":"app.sha256","url":"https://example.com/app.sha256"}]}}"#;
         let sum = "a".repeat(64);
-        let gl = Gitlab::with_http(Box::new(Two(release_json.to_string(), format!("{sum}  app\n"))), "", "https://gitlab.com");
+        let gl = Gitlab::with_http(
+            Box::new(Two(release_json.to_string(), format!("{sum}  app\n"))),
+            "",
+            "https://gitlab.com",
+        );
         let rel = gl.release(&source("a/b", "app", Some("v1"))).unwrap();
         let a = gl.select_asset(&rel, "app").unwrap();
         assert_eq!(gl.expected_sha256(&rel, a).unwrap(), sum);
@@ -444,7 +565,10 @@ mod tests {
     fn not_found_mentions_token() {
         let (http, _) = Fake::new(404, r#"{"message":"404 Project Not Found"}"#);
         let gl = Gitlab::with_http(http, "", "https://gitlab.com");
-        let e = gl.release(&source("group/missing", "x", None)).unwrap_err().to_string();
+        let e = gl
+            .release(&source("group/missing", "x", None))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("404"), "{e}");
         assert!(e.contains("トークン"), "{e}");
     }
@@ -452,7 +576,10 @@ mod tests {
     #[test]
     fn host_is_normalized() {
         assert_eq!(normalize_host("https://gitlab.com/"), "https://gitlab.com");
-        assert_eq!(normalize_host(" https://gitlab.example.com// "), "https://gitlab.example.com");
+        assert_eq!(
+            normalize_host(" https://gitlab.example.com// "),
+            "https://gitlab.example.com"
+        );
         assert_eq!(normalize_host(""), DEFAULT_HOST);
     }
 }
