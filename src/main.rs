@@ -1,7 +1,11 @@
 mod config;
 mod github;
+mod gitlab;
+mod http;
 mod install;
 mod lock;
+mod provider;
+mod release;
 mod self_update;
 mod select;
 mod service;
@@ -9,7 +13,8 @@ mod state;
 
 use anyhow::{bail, Context, Result};
 use config::{Config, Target};
-use github::{Github, Release};
+use provider::Providers;
+use release::Release;
 use state::{Applied, State};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -80,7 +85,7 @@ fn real_main() -> Result<()> {
         service::request_permissions();
         service::request_folder_access(&cfg);
     }
-    let gh = Github::new(&cfg.provider.github.token);
+    let providers = Providers::new(&cfg);
 
     // 別の gh-updater が更新の最中ならやめる (--once)。常駐側は終わるまで待つ。ロックだけ残ってプロセスがいなければ取れる。
     let lock_path = state_path.with_extension("lock");
@@ -122,7 +127,7 @@ fn real_main() -> Result<()> {
         };
         let mut state = State::load(&state_path)?;
         if Instant::now() >= next_cycle {
-            let failed = cycle(&cfg, &gh, &mut state, &work_dir, mode == Mode::Check, mode == Mode::Daemon);
+            let failed = cycle(&cfg, &providers, &mut state, &work_dir, mode == Mode::Check, mode == Mode::Daemon);
             if mode != Mode::Daemon {
                 if failed > 0 {
                     bail!("{failed} 件の対象で失敗しました");
@@ -172,11 +177,12 @@ fn retry_pending(cfg: &Config, state: &mut State, attempts: &mut HashMap<String,
 }
 
 /// 全ターゲットを1周する。失敗した件数を返す (1件の失敗で他を止めない)。
-fn cycle(cfg: &Config, gh: &Github, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> usize {
-    let mut releases: HashMap<(String, Option<String>), std::result::Result<Release, String>> = HashMap::new();
+fn cycle(cfg: &Config, providers: &Providers, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> usize {
+    // 同じ source のリリース情報は 1 周のあいだ使い回す
+    let mut releases: HashMap<String, std::result::Result<Release, String>> = HashMap::new();
     let mut failed = 0;
     for t in cfg.targets.iter().filter(|t| t.enabled) {
-        if let Err(e) = update_target(cfg, gh, state, work_dir, t, &mut releases, check_only) {
+        if let Err(e) = update_target(cfg, providers, state, work_dir, t, &mut releases, check_only) {
             failed += 1;
             log(format!("[{}] 失敗: {e:#}", t.name));
         }
@@ -190,7 +196,7 @@ fn cycle(cfg: &Config, gh: &Github, state: &mut State, work_dir: &Path, check_on
     }
     // 自己更新は、全ての対象の処理が終わった最後に行う (途中の更新を中断しない)。
     if let Some(su) = &cfg.self_update {
-        if let Err(e) = self_update::run(cfg, su, gh, state, work_dir, check_only, relaunch) {
+        if let Err(e) = self_update::run(cfg, su, providers, state, work_dir, check_only, relaunch) {
             failed += 1;
             log(format!("[自己更新] 失敗: {e:#}"));
         }
@@ -217,22 +223,22 @@ fn recover_interrupted(cfg: &Config, state_path: &Path) {
 
 fn update_target(
     cfg: &Config,
-    gh: &Github,
+    providers: &Providers,
     state: &mut State,
     work_dir: &Path,
     t: &Target,
-    releases: &mut HashMap<(String, Option<String>), std::result::Result<Release, String>>,
+    releases: &mut HashMap<String, std::result::Result<Release, String>>,
     check_only: bool,
 ) -> Result<()> {
     let src = &cfg.source[&t.source];
-    let key = (src.repo.clone(), src.release.clone());
+    let api = providers.get(src);
     let rel = releases
-        .entry(key)
-        .or_insert_with(|| gh.release(&src.repo, src.release.as_deref()).map_err(|e| format!("{e:#}")))
+        .entry(t.source.clone())
+        .or_insert_with(|| api.release(src).map_err(|e| format!("{e:#}")))
         .clone()
         .map_err(anyhow::Error::msg)?;
-    let asset = rel.assets.iter().find(|a| a.name == src.asset).with_context(|| format!("リリース {} に {} がありません", rel.tag_name, src.asset))?;
-    let expected = gh.expected_sha256(&src.repo, &rel, asset)?;
+    let asset = api.select_asset(&rel, &src.asset)?;
+    let expected = api.expected_sha256(src, &rel, asset)?;
 
     // 既に適用済みか
     if let Some(applied) = state.targets.get(&t.name) {
@@ -261,7 +267,7 @@ fn update_target(
 
     log(format!("[{}] 更新を開始します ({})", t.name, rel.tag_name));
     let dl = work_dir.join(format!("{}-{}", t.name, asset.name));
-    gh.download(&src.repo, asset, &dl, &expected)?;
+    api.download(src, asset, &dl, &expected)?;
     log(format!("[{}] ダウンロードと検証が完了しました", t.name));
 
     // 旧プロセスを止める前に、新しいファイルを置き場所のそばへ用意して macOS の検疫を外し、

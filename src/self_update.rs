@@ -5,8 +5,9 @@
 //! 実行ファイルを置換 → 状態を記録 → 新しいバイナリで自分を起動し直す。
 //! 置換前に失敗すれば旧版のまま動き続ける。
 use crate::config::{Config, SelfUpdate};
-use crate::github::{self, Github};
+use crate::github;
 use crate::install;
+use crate::provider::Providers;
 use crate::state::{Applied, State};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -24,11 +25,12 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-pub fn run(cfg: &Config, su: &SelfUpdate, gh: &Github, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> Result<()> {
+pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> Result<()> {
     let src = &cfg.source[&su.source];
-    let rel = gh.release(&src.repo, src.release.as_deref())?;
-    let asset = rel.assets.iter().find(|a| a.name == src.asset).with_context(|| format!("リリース {} に {} がありません", rel.tag_name, src.asset))?;
-    let expected = gh.expected_sha256(&src.repo, &rel, asset)?;
+    let api = providers.get(src);
+    let rel = api.release(src)?;
+    let asset = api.select_asset(&rel, &src.asset)?;
+    let expected = api.expected_sha256(src, &rel, asset)?;
     let exe = std::env::current_exe().context("自分の実行ファイルの場所を取得できません")?;
 
     match state.targets.get(KEY) {
@@ -57,7 +59,7 @@ pub fn run(cfg: &Config, su: &SelfUpdate, gh: &Github, state: &mut State, work_d
 
     log(format!("[自己更新] 更新を開始します ({})", rel.tag_name));
     let dl = work_dir.join(format!("self-{}", asset.name));
-    gh.download(&src.repo, asset, &dl, &expected)?;
+    api.download(src, asset, &dl, &expected)?;
 
     // 実行ファイルの隣に用意し、確実に動くものだけを置換する (別アーキの取り違え等を防ぐ)
     let staged = sibling(&exe, ".updater-new");

@@ -1,4 +1,5 @@
 //! GitHub Releases プロバイダー。大きなアセット (200MB 級) があるため、全てストリーミングで扱う。
+use crate::release::{Asset, Release};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -6,19 +7,28 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(Debug, Deserialize, Clone)]
-pub struct Release {
-    pub tag_name: String,
-    pub assets: Vec<Asset>,
+#[derive(Debug, Deserialize)]
+struct ApiRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
-pub struct Asset {
-    pub id: u64,
-    pub name: String,
-    pub size: u64,
+#[derive(Debug, Deserialize)]
+struct ApiAsset {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    size: u64,
     /// "sha256:<hex>" (GitHub が付与)
-    pub digest: Option<String>,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+impl From<ApiAsset> for Asset {
+    fn from(a: ApiAsset) -> Asset {
+        Asset { id: Some(a.id), name: a.name, size: a.size, digest: a.digest, url: None, direct_asset_path: None }
+    }
 }
 
 pub struct Github {
@@ -62,7 +72,8 @@ impl Github {
             None => format!("https://api.github.com/repos/{repo}/releases/latest"),
         };
         let text = self.get(&url, "application/vnd.github+json")?.into_string()?;
-        Ok(serde_json::from_str(&text).context("リリース情報の解析に失敗")?)
+        let api: ApiRelease = serde_json::from_str(&text).context("リリース情報の解析に失敗")?;
+        Ok(Release { tag_name: api.tag_name, assets: api.assets.into_iter().map(Asset::from).collect() })
     }
 
     /// 期待するSHA-256: アセットの digest、無ければ `<asset>.sha256` の中身。
@@ -85,7 +96,8 @@ impl Github {
     }
 
     fn open_asset(&self, repo: &str, asset: &Asset) -> Result<Box<dyn Read + Send + Sync>> {
-        let url = format!("https://api.github.com/repos/{repo}/releases/assets/{}", asset.id);
+        let id = asset.id.with_context(|| format!("{} のアセット id がありません (GitHub 以外の資産)", asset.name))?;
+        let url = format!("https://api.github.com/repos/{repo}/releases/assets/{id}");
         let resp = self.get(&url, "application/octet-stream")?;
         if (300..400).contains(&resp.status()) {
             let loc = resp.header("Location").ok_or_else(|| anyhow!("リダイレクト先がありません"))?.to_string();
