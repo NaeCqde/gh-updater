@@ -21,6 +21,32 @@ gh-updater --config updater.toml --check  # 確認のみ(更新しない)
 
 設定例は `updater.*.toml`(冒頭のコメントに構造の説明あり)。常駐化のひな形は `service/`(systemd / launchd / タスクスケジューラ / NanoKVM)。
 
+### 配布元(GitHub / GitLab)
+
+`source.<名前>.kind` で配布元を選ぶ(省略時は `github`)。GitHub は `repo`、GitLab は `project` を使う。
+
+```toml
+[provider.github]
+token = ""                                  # 公開リポジトリのみなら空でよい
+
+[source.example-github]
+repo  = "NaeCqde/vermouth"                  # owner/repo
+asset = "vermouth-server-macOS-aarch64"
+# release = "v1.2.3"                        # 省略時は最新リリース
+
+[provider.gitlab]
+token = ""                                  # 公開プロジェクトのみなら空でよい
+host  = "https://gitlab.com"                # 自己ホストなら https://git.example.com(末尾 / は無視)
+
+[source.example-gitlab]
+kind    = "gitlab"
+project = "mendevil/avatar-uploader"        # group/project
+asset   = "avatar-uploader-macOS-aarch64"   # リリースの資産リンク名(name / direct_asset_path / url の順で一致)
+# tag   = "v1.2.3"                          # 省略時は最新リリース(/releases を新しい順で 1 件)
+```
+
+GitLab の資産は `assets.links[]` から選ぶ。ダウンロードは `url` をそのまま使い、`url` が無ければ `direct_asset_path` から `/releases/<tag>/downloads/<path>` を組み立てる。`provider.gitlab.token` があれば `PRIVATE-TOKEN` ヘッダを付ける。
+
 ## ビルド
 
 ```bash
