@@ -19,7 +19,13 @@ pub fn try_acquire(path: &Path) -> Result<std::result::Result<Lock, Option<u32>>
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).with_context(|| format!("ロックファイル {} を開けません", path.display()))?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("ロックファイル {} を開けません", path.display()))?;
     match file.try_lock() {
         Ok(()) => {
             file.set_len(0).ok();
@@ -33,6 +39,8 @@ pub fn try_acquire(path: &Path) -> Result<std::result::Result<Lock, Option<u32>>
             file.read_to_string(&mut s).ok();
             Ok(Err(s.trim().parse().ok()))
         }
-        Err(TryLockError::Error(e)) => Err(e).with_context(|| format!("ロックファイル {} をロックできません", path.display())),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("ロックファイル {} をロックできません", path.display()))
+        }
     }
 }

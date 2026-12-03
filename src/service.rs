@@ -6,8 +6,13 @@ use std::thread::sleep;
 use std::time::Duration;
 
 fn run(argv: &[String]) -> Result<()> {
-    let (prog, args) = argv.split_first().ok_or_else(|| anyhow!("コマンドが空です"))?;
-    let st = Command::new(prog).args(args).status().with_context(|| format!("実行できません: {prog}"))?;
+    let (prog, args) = argv
+        .split_first()
+        .ok_or_else(|| anyhow!("コマンドが空です"))?;
+    let st = Command::new(prog)
+        .args(args)
+        .status()
+        .with_context(|| format!("実行できません: {prog}"))?;
     if !st.success() {
         bail!("{} が失敗しました ({})", argv.join(" "), st);
     }
@@ -15,11 +20,18 @@ fn run(argv: &[String]) -> Result<()> {
 }
 
 fn run_str(prog: &str, args: &[&str]) -> Result<()> {
-    run(&std::iter::once(prog).chain(args.iter().copied()).map(String::from).collect::<Vec<_>>())
+    run(&std::iter::once(prog)
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect::<Vec<_>>())
 }
 
 fn quiet(prog: &str, args: &[&str]) {
-    let _ = Command::new(prog).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let _ = Command::new(prog)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 pub fn stop(s: &Service) -> Result<()> {
@@ -30,7 +42,10 @@ pub fn stop(s: &Service) -> Result<()> {
             }
         }
         Service::DockerCompose { file, service } => {
-            run_str("docker", &["compose", "-f", &file.to_string_lossy(), "stop", service])?;
+            run_str(
+                "docker",
+                &["compose", "-f", &file.to_string_lossy(), "stop", service],
+            )?;
         }
         Service::Launchd { plist, process, .. } => {
             quiet("launchctl", &["unload", &plist.to_string_lossy()]);
@@ -55,7 +70,17 @@ pub fn start(s: &Service) -> Result<()> {
             }
         }
         Service::DockerCompose { file, service } => {
-            run_str("docker", &["compose", "-f", &file.to_string_lossy(), "up", "-d", service])?;
+            run_str(
+                "docker",
+                &[
+                    "compose",
+                    "-f",
+                    &file.to_string_lossy(),
+                    "up",
+                    "-d",
+                    service,
+                ],
+            )?;
         }
         Service::Launchd { label, plist, .. } => {
             run_str("launchctl", &["load", &plist.to_string_lossy()])?;
@@ -97,13 +122,20 @@ fn spawn_detached(exe: &std::path::Path, args: &[String]) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new(exe).args(args).creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW).spawn().with_context(|| format!("起動できません: {}", exe.display()))?;
+    Command::new(exe)
+        .args(args)
+        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+        .spawn()
+        .with_context(|| format!("起動できません: {}", exe.display()))?;
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn spawn_detached(exe: &std::path::Path, args: &[String]) -> Result<()> {
-    Command::new(exe).args(args).spawn().with_context(|| format!("起動できません: {}", exe.display()))?;
+    Command::new(exe)
+        .args(args)
+        .spawn()
+        .with_context(|| format!("起動できません: {}", exe.display()))?;
     Ok(())
 }
 
@@ -116,7 +148,12 @@ fn stop_terminal_command(process: &str) {
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
-        .and_then(|pid| Command::new("ps").args(["-o", "tty=", "-p", &pid]).output().ok())
+        .and_then(|pid| {
+            Command::new("ps")
+                .args(["-o", "tty=", "-p", &pid])
+                .output()
+                .ok()
+        })
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s != "??");
@@ -155,7 +192,11 @@ end tell"#
 fn wait_gone(process: &str, max: Duration) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < max {
-        let alive = Command::new("pgrep").args(["-x", process]).output().map(|o| !o.stdout.is_empty()).unwrap_or(false);
+        let alive = Command::new("pgrep")
+            .args(["-x", process])
+            .output()
+            .map(|o| !o.stdout.is_empty())
+            .unwrap_or(false);
         if !alive {
             return true;
         }
@@ -168,8 +209,19 @@ fn wait_gone(process: &str, max: Duration) -> bool {
 pub fn request_permissions() {
     if cfg!(target_os = "macos") {
         eprintln!("Terminal の操作許可を確認します (ダイアログが出たら許可してください)");
-        let ok = Command::new("osascript").args(["-e", r#"tell application "Terminal" to count windows"#]).output().map(|o| o.status.success()).unwrap_or(false);
-        eprintln!("{}", if ok { "許可済みです" } else { "許可されていません (システム設定 → プライバシーとセキュリティ → オートメーション)" });
+        let ok = Command::new("osascript")
+            .args(["-e", r#"tell application "Terminal" to count windows"#])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        eprintln!(
+            "{}",
+            if ok {
+                "許可済みです"
+            } else {
+                "許可されていません (システム設定 → プライバシーとセキュリティ → オートメーション)"
+            }
+        );
     }
 }
 
@@ -207,6 +259,14 @@ pub fn request_folder_access(cfg: &crate::config::Config) {
     for dir in folders_in_use(cfg) {
         // 読み取りで一覧を試し、書き込みの確認も同じフォルダへの許可なので一度で済む
         let ok = std::fs::read_dir(&dir).is_ok();
-        eprintln!("フォルダへのアクセス {} => {}", dir.display(), if ok { "許可済みです" } else { "許可されていません (システム設定 → プライバシーとセキュリティ → ファイルとフォルダ)" });
+        eprintln!(
+            "フォルダへのアクセス {} => {}",
+            dir.display(),
+            if ok {
+                "許可済みです"
+            } else {
+                "許可されていません (システム設定 → プライバシーとセキュリティ → ファイルとフォルダ)"
+            }
+        );
     }
 }

@@ -22,11 +22,19 @@ pub trait Provider {
     fn expected_sha256(&self, src: &Source, rel: &Release, asset: &Asset) -> Result<String>;
 
     /// ディスクへストリーミングしつつ SHA-256 を検証する。
-    fn download(&self, src: &Source, asset: &Asset, dest: &Path, expected_sha256: &str) -> Result<()>;
+    fn download(
+        &self,
+        src: &Source,
+        asset: &Asset,
+        dest: &Path,
+        expected_sha256: &str,
+    ) -> Result<()>;
 }
 
 fn repo(src: &Source) -> Result<&str> {
-    src.repo.as_deref().context("kind = \"github\" には repo (owner/repo) が必要です")
+    src.repo
+        .as_deref()
+        .context("kind = \"github\" には repo (owner/repo) が必要です")
 }
 
 impl Provider for Github {
@@ -38,7 +46,13 @@ impl Provider for Github {
         Github::expected_sha256(self, repo(src)?, rel, asset)
     }
 
-    fn download(&self, src: &Source, asset: &Asset, dest: &Path, expected_sha256: &str) -> Result<()> {
+    fn download(
+        &self,
+        src: &Source,
+        asset: &Asset,
+        dest: &Path,
+        expected_sha256: &str,
+    ) -> Result<()> {
         Github::download(self, repo(src)?, asset, dest, expected_sha256)
     }
 }
@@ -56,7 +70,13 @@ impl Provider for Gitlab {
         Gitlab::expected_sha256(self, rel, asset)
     }
 
-    fn download(&self, _src: &Source, asset: &Asset, dest: &Path, expected_sha256: &str) -> Result<()> {
+    fn download(
+        &self,
+        _src: &Source,
+        asset: &Asset,
+        dest: &Path,
+        expected_sha256: &str,
+    ) -> Result<()> {
         Gitlab::download(self, asset, dest, expected_sha256)
     }
 }

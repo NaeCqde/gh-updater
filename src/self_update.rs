@@ -15,17 +15,31 @@ use std::path::{Path, PathBuf};
 const KEY: &str = "@self";
 
 fn log(msg: impl AsRef<str>) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     eprintln!("[{secs}] {}", msg.as_ref());
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(suffix);
     path.with_file_name(name)
 }
 
-pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> Result<()> {
+pub fn run(
+    cfg: &Config,
+    su: &SelfUpdate,
+    providers: &Providers,
+    state: &mut State,
+    work_dir: &Path,
+    check_only: bool,
+    relaunch: bool,
+) -> Result<()> {
     let src = &cfg.source[&su.source];
     let api = providers.get(src);
     let rel = api.release(src)?;
@@ -38,10 +52,20 @@ pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut Sta
             log(format!("[自己更新] 最新です ({})", rel.tag_name));
             return Ok(());
         }
-        None if github::sha256_file(&exe).map(|h| h == expected).unwrap_or(false) => {
+        None if github::sha256_file(&exe)
+            .map(|h| h == expected)
+            .unwrap_or(false) =>
+        {
             log("[自己更新] 実行中のファイルが最新と同一です。記録のみ行います");
             if !check_only {
-                state.targets.insert(KEY.into(), Applied { sha256: expected, tag: rel.tag_name, start_pending: false });
+                state.targets.insert(
+                    KEY.into(),
+                    Applied {
+                        sha256: expected,
+                        tag: rel.tag_name,
+                        start_pending: false,
+                    },
+                );
                 state.save()?;
             }
             return Ok(());
@@ -49,7 +73,10 @@ pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut Sta
         _ => {}
     }
     if check_only {
-        log(format!("[自己更新] 更新があります ({}, {} bytes)", rel.tag_name, asset.size));
+        log(format!(
+            "[自己更新] 更新があります ({}, {} bytes)",
+            rel.tag_name, asset.size
+        ));
         return Ok(());
     }
     if state.has_pending() {
@@ -71,8 +98,12 @@ pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut Sta
             std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
         }
         install::release_quarantine(&staged);
-        let out = std::process::Command::new(&staged).arg("--version").output().context("新しいバイナリを実行できません")?;
-        if !out.status.success() || !String::from_utf8_lossy(&out.stdout).starts_with("gh-updater ") {
+        let out = std::process::Command::new(&staged)
+            .arg("--version")
+            .output()
+            .context("新しいバイナリを実行できません")?;
+        if !out.status.success() || !String::from_utf8_lossy(&out.stdout).starts_with("gh-updater ")
+        {
             bail!("新しいバイナリが --version に正しく応答しません");
         }
         Ok(())
@@ -84,7 +115,14 @@ pub fn run(cfg: &Config, su: &SelfUpdate, providers: &Providers, state: &mut Sta
     }
 
     swap(&staged, &exe)?;
-    state.targets.insert(KEY.into(), Applied { sha256: expected, tag: rel.tag_name.clone(), start_pending: false });
+    state.targets.insert(
+        KEY.into(),
+        Applied {
+            sha256: expected,
+            tag: rel.tag_name.clone(),
+            start_pending: false,
+        },
+    );
     state.save()?;
     log(format!("[自己更新] {} に更新しました", rel.tag_name));
 
@@ -118,17 +156,26 @@ fn swap(staged: &Path, exe: &Path) -> Result<()> {
 fn restart_self(exe: &Path) -> ! {
     use std::os::unix::process::CommandExt;
     // 同じ PID のまま新しいバイナリに置き換わる (systemd / launchd からは再起動に見えない)
-    let err = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
-    log(format!("[自己更新] 再実行に失敗しました。終了して常駐管理に任せます: {err}"));
+    let err = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    log(format!(
+        "[自己更新] 再実行に失敗しました。終了して常駐管理に任せます: {err}"
+    ));
     std::process::exit(1);
 }
 
 #[cfg(windows)]
 fn restart_self(exe: &Path) -> ! {
-    match std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn() {
+    match std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+    {
         Ok(_) => std::process::exit(0),
         Err(e) => {
-            log(format!("[自己更新] 再起動に失敗しました。終了して常駐管理に任せます: {e}"));
+            log(format!(
+                "[自己更新] 再起動に失敗しました。終了して常駐管理に任せます: {e}"
+            ));
             std::process::exit(1);
         }
     }
