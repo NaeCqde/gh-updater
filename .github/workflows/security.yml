@@ -129,6 +129,9 @@ jobs:
                   # Unset them first, so the real paths are not left in the environment of this shell (readable from /proc).
                   unset GITHUB_ENV GITHUB_PATH
                   export GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored"
+                  # The agent commits; give it an identity that is nobody else's account.
+                  git config user.name "Security Agent"
+                  git config user.email "ai-agent@nae.quest"
                   pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,edit,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
@@ -164,6 +167,9 @@ jobs:
                   # The agent must not set the environment of the next step (GITHUB_ENV / GITHUB_PATH).
                   unset GITHUB_ENV GITHUB_PATH
                   export GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored"
+                  # The agent commits; give it an identity that is nobody else's account.
+                  git config user.name "Security Agent"
+                  git config user.email "ai-agent@nae.quest"
                   pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
@@ -300,6 +306,9 @@ jobs:
                   # The agent must not set the environment of the next step (GITHUB_ENV / GITHUB_PATH).
                   unset GITHUB_ENV GITHUB_PATH
                   export GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored"
+                  # The agent commits; give it an identity that is nobody else's account.
+                  git config user.name "Security Agent"
+                  git config user.email "ai-agent@nae.quest"
                   pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,write" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
@@ -462,6 +471,9 @@ jobs:
                   # The agent must not set the environment of the next step (GITHUB_ENV / GITHUB_PATH).
                   unset GITHUB_ENV GITHUB_PATH
                   export GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored"
+                  # The agent commits; give it an identity that is nobody else's account.
+                  git config user.name "Security Agent"
+                  git config user.email "ai-agent@nae.quest"
                   pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking medium \
                       --tools "read,grep,find,ls,edit,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
