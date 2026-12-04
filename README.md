@@ -45,7 +45,7 @@ asset   = "avatar-uploader-macOS-aarch64"   # リリースの資産リンク名(
 # tag   = "v1.2.3"                          # 省略時は最新リリース(/releases を新しい順で 1 件)
 ```
 
-GitLab の資産は `assets.links[]` から選ぶ。ダウンロードは `url` をそのまま使い、`url` が無ければ `direct_asset_path` から `/releases/<tag>/downloads/<path>` を組み立てる。`provider.gitlab.token` があれば `PRIVATE-TOKEN` ヘッダを付ける。
+GitLab の資産は `assets.links[]` から選ぶ。ダウンロードは `url` をそのまま使い、`url` が無ければ `direct_asset_path` から `/releases/<tag>/downloads/<path>` を組み立てる。`provider.gitlab.token` があれば設定した GitLab ホストへのリクエストにだけ `PRIVATE-TOKEN` ヘッダを付ける(別ホストの資産リンクや署名付き URL には付けない)。
 
 ## ビルド
 
