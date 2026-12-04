@@ -162,8 +162,15 @@ impl Gitlab {
         ))
     }
 
-    fn is_api_url(&self, url: &str) -> bool {
-        url.starts_with(&format!("{}/api/v4/", self.host))
+    /// 設定した GitLab と同じ scheme / ホスト / ポートか。資産リンクは外部 URL を指せるので、
+    /// トークンを付けてよい相手をここで判定する。
+    fn is_same_origin(&self, url: &str) -> bool {
+        let (Ok(base), Ok(u)) = (url::Url::parse(&self.host), url::Url::parse(url)) else {
+            return false;
+        };
+        u.scheme() == base.scheme()
+            && u.host_str() == base.host_str()
+            && u.port_or_known_default() == base.port_or_known_default()
     }
 
     pub fn expected_sha256(&self, rel: &Release, asset: &Asset) -> Result<String> {
@@ -190,7 +197,10 @@ impl Gitlab {
     /// 小さなテキスト (`.sha256` など) を取り、先頭 4096 文字だけ見る。
     fn get_small(&self, url: &str) -> Result<String> {
         let mut headers = vec![("Accept", "text/plain")];
-        headers.extend(self.token_headers());
+        // 資産リンクの URL は外部ホストを指せる。トークンは設定した GitLab にだけ送る。
+        if self.is_same_origin(url) {
+            headers.extend(self.token_headers());
+        }
         let resp = self
             .http
             .get(url, &headers)
@@ -209,7 +219,7 @@ impl Gitlab {
             .user_agent("gh-updater")
             .build();
         let mut req = agent.get(url).set("Accept", "application/octet-stream");
-        if !self.token.is_empty() && self.is_api_url(url) {
+        if !self.token.is_empty() && self.is_same_origin(url) {
             req = req.set("PRIVATE-TOKEN", &self.token);
         }
         let resp = match req.call() {
@@ -559,6 +569,42 @@ mod tests {
         let rel = gl.release(&source("a/b", "app", Some("v1"))).unwrap();
         let a = gl.select_asset(&rel, "app").unwrap();
         assert_eq!(gl.expected_sha256(&rel, a).unwrap(), sum);
+    }
+
+    #[test]
+    fn token_is_not_sent_to_external_asset_links() {
+        let (http, seen) = Fake::new(200, &format!("{}  app\n", "a".repeat(64)));
+        let gl = Gitlab::with_http(http, "s3cr3t", "https://gitlab.com");
+        gl.get_small("https://downloads.example.com/app.sha256")
+            .unwrap();
+        let headers = seen.lock().unwrap()[0].1.clone();
+        assert!(
+            headers.iter().all(|(k, _)| k != "PRIVATE-TOKEN"),
+            "{headers:?}"
+        );
+        // ホストに見せかけた userinfo でも外部ホストへは送らない
+        gl.get_small("https://gitlab.com@evil.example/app.sha256")
+            .unwrap();
+        let headers = seen.lock().unwrap()[1].1.clone();
+        assert!(
+            headers.iter().all(|(k, _)| k != "PRIVATE-TOKEN"),
+            "{headers:?}"
+        );
+    }
+
+    #[test]
+    fn token_is_sent_to_same_host_asset_links() {
+        let (http, seen) = Fake::new(200, &format!("{}  app\n", "a".repeat(64)));
+        let gl = Gitlab::with_http(http, "s3cr3t", "https://gitlab.com");
+        gl.get_small("https://gitlab.com/group/proj/-/releases/v1/downloads/app.sha256")
+            .unwrap();
+        let headers = &seen.lock().unwrap()[0].1;
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "PRIVATE-TOKEN" && v == "s3cr3t"),
+            "{headers:?}"
+        );
     }
 
     #[test]
