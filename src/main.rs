@@ -1,15 +1,20 @@
 mod config;
 mod github;
+mod gitlab;
+mod http;
 mod install;
 mod lock;
-mod self_update;
+mod provider;
+mod release;
 mod select;
+mod self_update;
 mod service;
 mod state;
 
 use anyhow::{bail, Context, Result};
 use config::{Config, Target};
-use github::{Github, Release};
+use provider::Providers;
+use release::Release;
 use state::{Applied, State};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +32,10 @@ const USAGE: &str = "使い方: gh-updater --config <設定.toml> [--once | --ch
   --version   バージョンを表示";
 
 fn log(msg: impl AsRef<str>) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     eprintln!("[{secs}] {}", msg.as_ref());
 }
 
@@ -51,7 +59,13 @@ fn real_main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--config" | "-c" => config_path = Some(args.next().context("--config にファイルを指定してください")?.into()),
+            "--config" | "-c" => {
+                config_path = Some(
+                    args.next()
+                        .context("--config にファイルを指定してください")?
+                        .into(),
+                )
+            }
             "--once" => mode = Mode::Once,
             "--check" => mode = Mode::Check,
             "--version" | "-V" => {
@@ -72,15 +86,23 @@ fn real_main() -> Result<()> {
     if cfg.updater.platform != here {
         bail!("この設定は {} 用ですが、実行環境は {here} です。別OS用の設定を読んでいないか確認してください", cfg.updater.platform);
     }
-    let state_path = cfg.updater.state_file.clone().unwrap_or_else(|| state::default_state_dir().join("state.json"));
-    let work_dir = state_path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")).join("work");
+    let state_path = cfg
+        .updater
+        .state_file
+        .clone()
+        .unwrap_or_else(|| state::default_state_dir().join("state.json"));
+    let work_dir = state_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("work");
     let interval = config::parse_duration(&cfg.updater.interval)?;
 
     if cfg.updater.request_permissions_on_start && mode == Mode::Daemon {
         service::request_permissions();
         service::request_folder_access(&cfg);
     }
-    let gh = Github::new(&cfg.provider.github.token);
+    let providers = Providers::new(&cfg);
 
     // 別の gh-updater が更新の最中ならやめる (--once)。常駐側は終わるまで待つ。ロックだけ残ってプロセスがいなければ取れる。
     let lock_path = state_path.with_extension("lock");
@@ -90,11 +112,17 @@ fn real_main() -> Result<()> {
             match lock::try_acquire(&lock_path)? {
                 Ok(l) => break l,
                 Err(pid) if mode == Mode::Once => {
-                    println!("別の gh-updater{} が実行中のため、実行しません", pid.map(|p| format!(" (PID {p})")).unwrap_or_default());
+                    println!(
+                        "別の gh-updater{} が実行中のため、実行しません",
+                        pid.map(|p| format!(" (PID {p})")).unwrap_or_default()
+                    );
                     return Ok(());
                 }
                 Err(pid) => {
-                    log(format!("別の gh-updater{} が実行中です。待ちます", pid.map(|p| format!(" (PID {p})")).unwrap_or_default()));
+                    log(format!(
+                        "別の gh-updater{} が実行中です。待ちます",
+                        pid.map(|p| format!(" (PID {p})")).unwrap_or_default()
+                    ));
                     std::thread::sleep(LOCK_RETRY);
                 }
             }
@@ -122,7 +150,14 @@ fn real_main() -> Result<()> {
         };
         let mut state = State::load(&state_path)?;
         if Instant::now() >= next_cycle {
-            let failed = cycle(&cfg, &gh, &mut state, &work_dir, mode == Mode::Check, mode == Mode::Daemon);
+            let failed = cycle(
+                &cfg,
+                &providers,
+                &mut state,
+                &work_dir,
+                mode == Mode::Check,
+                mode == Mode::Daemon,
+            );
             if mode != Mode::Daemon {
                 if failed > 0 {
                     bail!("{failed} 件の対象で失敗しました");
@@ -136,7 +171,11 @@ fn real_main() -> Result<()> {
         }
         drop(guard);
         let until_cycle = next_cycle.saturating_duration_since(Instant::now());
-        let wait = if state.has_pending() { until_cycle.min(PENDING_RETRY) } else { until_cycle };
+        let wait = if state.has_pending() {
+            until_cycle.min(PENDING_RETRY)
+        } else {
+            until_cycle
+        };
         std::thread::sleep(wait.max(Duration::from_secs(1)));
     }
 }
@@ -145,7 +184,7 @@ fn real_main() -> Result<()> {
 fn retry_pending(cfg: &Config, state: &mut State, attempts: &mut HashMap<String, u32>) {
     for t in cfg.targets.iter().filter(|t| t.enabled) {
         let Some(service) = &t.service else { continue };
-        if !state.targets.get(&t.name).map_or(false, |a| a.start_pending) {
+        if !state.targets.get(&t.name).is_some_and(|a| a.start_pending) {
             continue;
         }
         match service::start(service) {
@@ -156,7 +195,10 @@ fn retry_pending(cfg: &Config, state: &mut State, attempts: &mut HashMap<String,
                 attempts.remove(&t.name);
                 match state.save() {
                     Ok(()) => log(format!("[{}] 保留していた起動に成功しました", t.name)),
-                    Err(e) => log(format!("[{}] 起動しましたが状態を保存できません: {e:#}", t.name)),
+                    Err(e) => log(format!(
+                        "[{}] 起動しましたが状態を保存できません: {e:#}",
+                        t.name
+                    )),
                 }
             }
             Err(e) => {
@@ -164,7 +206,10 @@ fn retry_pending(cfg: &Config, state: &mut State, attempts: &mut HashMap<String,
                 let n = attempts.entry(t.name.clone()).or_insert(0);
                 *n += 1;
                 if *n % 12 == 1 {
-                    log(format!("[{}] 起動は保留中です (許可を待っています): {e:#}", t.name));
+                    log(format!(
+                        "[{}] 起動は保留中です (許可を待っています): {e:#}",
+                        t.name
+                    ));
                 }
             }
         }
@@ -172,11 +217,27 @@ fn retry_pending(cfg: &Config, state: &mut State, attempts: &mut HashMap<String,
 }
 
 /// 全ターゲットを1周する。失敗した件数を返す (1件の失敗で他を止めない)。
-fn cycle(cfg: &Config, gh: &Github, state: &mut State, work_dir: &Path, check_only: bool, relaunch: bool) -> usize {
-    let mut releases: HashMap<(String, Option<String>), std::result::Result<Release, String>> = HashMap::new();
+fn cycle(
+    cfg: &Config,
+    providers: &Providers,
+    state: &mut State,
+    work_dir: &Path,
+    check_only: bool,
+    relaunch: bool,
+) -> usize {
+    // 同じ source のリリース情報は 1 周のあいだ使い回す
+    let mut releases: HashMap<String, std::result::Result<Release, String>> = HashMap::new();
     let mut failed = 0;
     for t in cfg.targets.iter().filter(|t| t.enabled) {
-        if let Err(e) = update_target(cfg, gh, state, work_dir, t, &mut releases, check_only) {
+        if let Err(e) = update_target(
+            cfg,
+            providers,
+            state,
+            work_dir,
+            t,
+            &mut releases,
+            check_only,
+        ) {
             failed += 1;
             log(format!("[{}] 失敗: {e:#}", t.name));
         }
@@ -190,7 +251,8 @@ fn cycle(cfg: &Config, gh: &Github, state: &mut State, work_dir: &Path, check_on
     }
     // 自己更新は、全ての対象の処理が終わった最後に行う (途中の更新を中断しない)。
     if let Some(su) = &cfg.self_update {
-        if let Err(e) = self_update::run(cfg, su, gh, state, work_dir, check_only, relaunch) {
+        if let Err(e) = self_update::run(cfg, su, providers, state, work_dir, check_only, relaunch)
+        {
             failed += 1;
             log(format!("[自己更新] 失敗: {e:#}"));
         }
@@ -201,15 +263,24 @@ fn cycle(cfg: &Config, gh: &Github, state: &mut State, work_dir: &Path, check_on
 /// 前回、更新の途中でプロセスが落ちた(systemctl restart・電源断など)ターゲットのサービスを起動し直す。
 /// 配置が済んでいなければ旧版のまま起動し、更新は次の周回でやり直す。
 fn recover_interrupted(cfg: &Config, state_path: &Path) {
-    let Ok(mut state) = State::load(state_path) else { return };
+    let Ok(mut state) = State::load(state_path) else {
+        return;
+    };
     for name in state.in_progress.clone() {
-        let svc = cfg.targets.iter().find(|t| t.name == name).and_then(|t| t.service.as_ref());
-        match svc {
-            Some(s) => match service::start(s) {
-                Ok(()) => log(format!("[{name}] 前回の更新が途中で中断されていたため、サービスを起動し直しました")),
-                Err(e) => log(format!("[{name}] 中断された更新の後始末(サービス起動)に失敗: {e:#}")),
-            },
-            None => {}
+        let svc = cfg
+            .targets
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.service.as_ref());
+        if let Some(s) = svc {
+            match service::start(s) {
+                Ok(()) => log(format!(
+                    "[{name}] 前回の更新が途中で中断されていたため、サービスを起動し直しました"
+                )),
+                Err(e) => log(format!(
+                    "[{name}] 中断された更新の後始末(サービス起動)に失敗: {e:#}"
+                )),
+            }
         }
         let _ = state.clear_in_progress(&name);
     }
@@ -217,22 +288,22 @@ fn recover_interrupted(cfg: &Config, state_path: &Path) {
 
 fn update_target(
     cfg: &Config,
-    gh: &Github,
+    providers: &Providers,
     state: &mut State,
     work_dir: &Path,
     t: &Target,
-    releases: &mut HashMap<(String, Option<String>), std::result::Result<Release, String>>,
+    releases: &mut HashMap<String, std::result::Result<Release, String>>,
     check_only: bool,
 ) -> Result<()> {
     let src = &cfg.source[&t.source];
-    let key = (src.repo.clone(), src.release.clone());
+    let api = providers.get(src);
     let rel = releases
-        .entry(key)
-        .or_insert_with(|| gh.release(&src.repo, src.release.as_deref()).map_err(|e| format!("{e:#}")))
+        .entry(t.source.clone())
+        .or_insert_with(|| api.release(src).map_err(|e| format!("{e:#}")))
         .clone()
         .map_err(anyhow::Error::msg)?;
-    let asset = rel.assets.iter().find(|a| a.name == src.asset).with_context(|| format!("リリース {} に {} がありません", rel.tag_name, src.asset))?;
-    let expected = gh.expected_sha256(&src.repo, &rel, asset)?;
+    let asset = api.select_asset(&rel, &src.asset)?;
+    let expected = api.expected_sha256(src, &rel, asset)?;
 
     // 既に適用済みか
     if let Some(applied) = state.targets.get(&t.name) {
@@ -244,9 +315,19 @@ fn update_target(
         // 状態が無い初回: 配置済みファイルが同一なら再起動せず記録だけする
         if let Ok(h) = github::sha256_file(&t.copy[0].to) {
             if h == expected {
-                log(format!("[{}] 配置済みのファイルが最新と同一です。記録のみ行います", t.name));
+                log(format!(
+                    "[{}] 配置済みのファイルが最新と同一です。記録のみ行います",
+                    t.name
+                ));
                 if !check_only {
-                    state.targets.insert(t.name.clone(), Applied { sha256: expected, tag: rel.tag_name.clone(), start_pending: false });
+                    state.targets.insert(
+                        t.name.clone(),
+                        Applied {
+                            sha256: expected,
+                            tag: rel.tag_name.clone(),
+                            start_pending: false,
+                        },
+                    );
                     state.save()?;
                 }
                 return Ok(());
@@ -255,13 +336,16 @@ fn update_target(
     }
 
     if check_only {
-        log(format!("[{}] 更新があります ({}, {} bytes)", t.name, rel.tag_name, asset.size));
+        log(format!(
+            "[{}] 更新があります ({}, {} bytes)",
+            t.name, rel.tag_name, asset.size
+        ));
         return Ok(());
     }
 
     log(format!("[{}] 更新を開始します ({})", t.name, rel.tag_name));
     let dl = work_dir.join(format!("{}-{}", t.name, asset.name));
-    gh.download(&src.repo, asset, &dl, &expected)?;
+    api.download(src, asset, &dl, &expected)?;
     log(format!("[{}] ダウンロードと検証が完了しました", t.name));
 
     // 旧プロセスを止める前に、新しいファイルを置き場所のそばへ用意して macOS の検疫を外し、
@@ -281,7 +365,10 @@ fn update_target(
                 }
             }
         }
-        log(format!("[{}] 新しいファイルを用意しました (旧プロセスはまだ動いています)", t.name));
+        log(format!(
+            "[{}] 新しいファイルを用意しました (旧プロセスはまだ動いています)",
+            t.name
+        ));
     }
     if let Some(s) = &t.service {
         service::prepare(s);
@@ -291,7 +378,9 @@ fn update_target(
     let placed = if is_dmg {
         place_all(t, &dl, work_dir)
     } else {
-        staged.iter().try_for_each(|(p, c)| install::commit_file(p, c).with_context(|| format!("{} への配置", c.to.display())))
+        staged.iter().try_for_each(|(p, c)| {
+            install::commit_file(p, c).with_context(|| format!("{} への配置", c.to.display()))
+        })
     };
     if let Err(e) = placed {
         // 旧ファイルは残っているので、サービスだけは元に戻す
@@ -305,7 +394,14 @@ fn update_target(
         return Err(e.context("配置に失敗 (旧版のまま再起動を試みました)"));
     }
     // 再起動で自分自身が止まる場合 (reboot) に備え、起動の前に記録する
-    state.targets.insert(t.name.clone(), Applied { sha256: expected, tag: rel.tag_name.clone(), start_pending: false });
+    state.targets.insert(
+        t.name.clone(),
+        Applied {
+            sha256: expected,
+            tag: rel.tag_name.clone(),
+            start_pending: false,
+        },
+    );
     state.save()?;
     let _ = std::fs::remove_file(&dl);
     if let Some(s) = &t.service {
@@ -332,12 +428,14 @@ fn place_all(t: &Target, downloaded: &Path, work_dir: &Path) -> Result<()> {
     if downloaded.extension().map(|e| e == "dmg").unwrap_or(false) {
         let dmg = install::MountedDmg::attach(downloaded, work_dir)?;
         for c in &t.copy {
-            dmg.replace_app(c).with_context(|| format!("{} への配置", c.to.display()))?;
+            dmg.replace_app(c)
+                .with_context(|| format!("{} への配置", c.to.display()))?;
         }
         return Ok(());
     }
     for c in &t.copy {
-        install::place_file(downloaded, c).with_context(|| format!("{} への配置", c.to.display()))?;
+        install::place_file(downloaded, c)
+            .with_context(|| format!("{} への配置", c.to.display()))?;
     }
     Ok(())
 }

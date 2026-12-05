@@ -16,15 +16,26 @@ pub fn release_quarantine(path: &Path) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    let has = Command::new("xattr").args(["-p", "com.apple.quarantine"]).arg(path).output().map(|o| o.status.success()).unwrap_or(false);
-    has && Command::new("xattr").args(["-d", "com.apple.quarantine"]).arg(path).status().map(|s| s.success()).unwrap_or(false)
+    let has = Command::new("xattr")
+        .args(["-p", "com.apple.quarantine"])
+        .arg(path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    has && Command::new("xattr")
+        .args(["-d", "com.apple.quarantine"])
+        .arg(path)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// 単体ファイルをコピー先のそばへ用意する (まだ置き換えない)。旧プロセスを止める前に呼べる。
 /// パーミッションを整え、macOS の検疫を外しておく。
 pub fn stage_file(src: &Path, c: &Copy) -> Result<PathBuf> {
     if let Some(p) = c.to.parent() {
-        std::fs::create_dir_all(p).with_context(|| format!("フォルダを作れません: {}", p.display()))?;
+        std::fs::create_dir_all(p)
+            .with_context(|| format!("フォルダを作れません: {}", p.display()))?;
     }
     let tmp = sibling(&c.to, ".updater-new");
     std::fs::copy(src, &tmp).with_context(|| format!("コピー失敗: {}", tmp.display()))?;
@@ -48,7 +59,8 @@ pub fn place_file(src: &Path, c: &Copy) -> Result<()> {
 fn set_mode(path: &Path, mode: Option<&str>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(m) = mode {
-        let bits = u32::from_str_radix(m, 8).map_err(|_| anyhow!("mode は8進数で指定してください: {m:?}"))?;
+        let bits = u32::from_str_radix(m, 8)
+            .map_err(|_| anyhow!("mode は8進数で指定してください: {m:?}"))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))?;
     }
     Ok(())
@@ -69,19 +81,31 @@ impl MountedDmg {
         let mount = work.join("mnt");
         std::fs::create_dir_all(&mount)?;
         let out = Command::new("hdiutil")
-            .args(["attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint"])
+            .args([
+                "attach",
+                "-nobrowse",
+                "-readonly",
+                "-noverify",
+                "-mountpoint",
+            ])
             .arg(&mount)
             .arg(dmg)
             .output()
             .context("hdiutil を実行できません (macOS 専用)")?;
         if !out.status.success() {
-            bail!("dmg のマウントに失敗: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "dmg のマウントに失敗: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(MountedDmg { mount })
     }
 
     pub fn replace_app(&self, c: &Copy) -> Result<()> {
-        let entry = c.entry.as_deref().ok_or_else(|| anyhow!("dmg には copy.entry (.app 名) が必要です"))?;
+        let entry = c
+            .entry
+            .as_deref()
+            .ok_or_else(|| anyhow!("dmg には copy.entry (.app 名) が必要です"))?;
         let src = self.mount.join(entry);
         if !src.exists() {
             bail!("dmg の中に {entry} がありません");
@@ -94,13 +118,18 @@ impl MountedDmg {
         let _ = std::fs::remove_dir_all(&new);
         let _ = std::fs::remove_dir_all(&old);
         // ditto は署名・拡張属性・シンボリックリンクを保って .app をコピーする
-        let st = Command::new("ditto").arg(&src).arg(&new).status().context("ditto を実行できません")?;
+        let st = Command::new("ditto")
+            .arg(&src)
+            .arg(&new)
+            .status()
+            .context("ditto を実行できません")?;
         if !st.success() {
             let _ = std::fs::remove_dir_all(&new);
             bail!("ditto 失敗 ({entry})");
         }
         if c.to.exists() {
-            std::fs::rename(&c.to, &old).with_context(|| format!("既存の .app を退避できません: {}", c.to.display()))?;
+            std::fs::rename(&c.to, &old)
+                .with_context(|| format!("既存の .app を退避できません: {}", c.to.display()))?;
         }
         if let Err(e) = std::fs::rename(&new, &c.to) {
             let _ = std::fs::rename(&old, &c.to); // 戻す
@@ -113,9 +142,17 @@ impl MountedDmg {
 
 impl Drop for MountedDmg {
     fn drop(&mut self) {
-        let ok = Command::new("hdiutil").args(["detach", "-quiet"]).arg(&self.mount).status().map(|s| s.success()).unwrap_or(false);
+        let ok = Command::new("hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&self.mount)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
         if !ok {
-            let _ = Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.mount).status();
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force", "-quiet"])
+                .arg(&self.mount)
+                .status();
         }
         let _ = std::fs::remove_dir(&self.mount);
     }
