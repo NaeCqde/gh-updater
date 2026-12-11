@@ -232,6 +232,8 @@ fn update_target(
         .clone()
         .map_err(anyhow::Error::msg)?;
     let asset = rel.assets.iter().find(|a| a.name == src.asset).with_context(|| format!("リリース {} に {} がありません", rel.tag_name, src.asset))?;
+    // アセット名は作業フォルダ内のファイル名として使う
+    github::asset_file_name(&asset.name)?;
     let expected = gh.expected_sha256(&src.repo, &rel, asset)?;
 
     // 既に適用済みか

@@ -2,6 +2,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -62,7 +63,11 @@ impl State {
             std::fs::create_dir_all(p)?;
         }
         let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        // 一時ファイルは O_EXCL で作る (置かれていたシンボリックリンクの先のファイルを壊さない)
+        let mut f = crate::install::create_new_file(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(self)?)?;
+        f.flush()?;
+        drop(f);
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
@@ -104,6 +109,26 @@ mod tests {
         s.targets.get_mut("a").unwrap().start_pending = true;
         s.save().unwrap();
         assert!(State::load(&path).unwrap().has_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_does_not_write_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("gh-updater-state-symlink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"original").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("state.tmp")).unwrap();
+
+        let mut s = State::load(&path).unwrap();
+        s.targets.insert("a".into(), Applied { sha256: "x".into(), tag: "latest".into(), start_pending: false });
+        s.save().unwrap();
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original");
+        assert!(State::load(&path).unwrap().targets.contains_key("a"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

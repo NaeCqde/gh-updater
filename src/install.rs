@@ -1,6 +1,7 @@
 //! 配置: 一時ファイルに書いてから置換 (途中で失敗しても旧ファイルが壊れない)。
 use crate::config::Copy;
 use anyhow::{anyhow, bail, Context, Result};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -8,6 +9,31 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+/// 書き込み用のファイルを新規に作る。既にあるもの (前回の残りや、他の人が置いたシンボリックリンク) は
+/// 先に消し、`create_new` (O_EXCL) で作るので、消した直後にシンボリックリンクを置かれてもその先へは書かない。
+pub fn create_new_file(path: &Path) -> Result<std::fs::File> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path).with_context(|| format!("消せません: {}", path.display()))?,
+        Ok(_) => std::fs::remove_file(path).with_context(|| format!("消せません: {}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("確認できません: {}", path.display())),
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("作成できません: {}", path.display()))
+}
+
+/// シンボリックリンクを辿らずにコピーする (コピー先は `create_new_file` で作る)。
+pub fn copy_new(src: &Path, dest: &Path) -> Result<()> {
+    let mut r = std::fs::File::open(src).with_context(|| format!("開けません: {}", src.display()))?;
+    let mut w = create_new_file(dest)?;
+    std::io::copy(&mut r, &mut w).with_context(|| format!("コピー失敗: {}", dest.display()))?;
+    w.flush().with_context(|| format!("書き込めません: {}", dest.display()))?;
+    Ok(())
 }
 
 /// macOS: ダウンロード由来の検疫の印 (com.apple.quarantine) を外す。付いていなければ何もしない。
@@ -27,7 +53,7 @@ pub fn stage_file(src: &Path, c: &Copy) -> Result<PathBuf> {
         std::fs::create_dir_all(p).with_context(|| format!("フォルダを作れません: {}", p.display()))?;
     }
     let tmp = sibling(&c.to, ".updater-new");
-    std::fs::copy(src, &tmp).with_context(|| format!("コピー失敗: {}", tmp.display()))?;
+    copy_new(src, &tmp)?;
     set_mode(&tmp, c.mode.as_deref())?;
     release_quarantine(&tmp);
     Ok(tmp)
@@ -67,6 +93,11 @@ pub struct MountedDmg {
 impl MountedDmg {
     pub fn attach(dmg: &Path, work: &Path) -> Result<MountedDmg> {
         let mount = work.join("mnt");
+        std::fs::create_dir_all(work)?;
+        // マウント先は実在するフォルダでなければならない (シンボリックリンクの先へマウントしない)
+        if std::fs::symlink_metadata(&mount).map(|m| !m.is_dir()).unwrap_or(false) {
+            bail!("マウント先がフォルダではありません: {}", mount.display());
+        }
         std::fs::create_dir_all(&mount)?;
         let out = Command::new("hdiutil")
             .args(["attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint"])
@@ -118,5 +149,36 @@ impl Drop for MountedDmg {
             let _ = Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.mount).status();
         }
         let _ = std::fs::remove_dir(&self.mount);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gh-updater-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_does_not_write_through_a_symlink() {
+        let dir = temp_dir("stage-symlink");
+        let src = dir.join("src");
+        std::fs::write(&src, b"new").unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"original").unwrap();
+        let to = dir.join("dest");
+        let c = Copy { to, mode: Some("755".into()), entry: None };
+        std::os::unix::fs::symlink(&victim, dir.join("dest.updater-new")).unwrap();
+
+        let staged = stage_file(&src, &c).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
