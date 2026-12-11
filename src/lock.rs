@@ -14,12 +14,25 @@ pub struct Lock {
     _file: File,
 }
 
+/// ロックファイルを開く。Unix では O_NOFOLLOW を付け、置かれていたシンボリックリンクの先の
+/// ファイルを `set_len(0)` で切り詰めないようにする (ロックファイル自身を開けなくなる)。
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
 /// ロックを取る。取れたら `Some`、別のプロセスが持っていれば `None` (そのプロセスの PID を中に入れて返す)。
 pub fn try_acquire(path: &Path) -> Result<std::result::Result<Lock, Option<u32>>> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).with_context(|| format!("ロックファイル {} を開けません", path.display()))?;
+    let mut file = open_lock_file(path).with_context(|| format!("ロックファイル {} を開けません", path.display()))?;
     match file.try_lock() {
         Ok(()) => {
             file.set_len(0).ok();
@@ -34,5 +47,26 @@ pub fn try_acquire(path: &Path) -> Result<std::result::Result<Lock, Option<u32>>
             Ok(Err(s.trim().parse().ok()))
         }
         Err(TryLockError::Error(e)) => Err(e).with_context(|| format!("ロックファイル {} をロックできません", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_lock_file_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("gh-updater-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"original").unwrap();
+        let path = dir.join("state.lock");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+
+        assert!(try_acquire(&path).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

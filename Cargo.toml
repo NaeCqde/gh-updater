@@ -12,6 +12,10 @@ toml = "0.8"
 sha2 = "0.10"
 ureq = "2"
 
+[target.'cfg(unix)'.dependencies]
+# ロックファイルを O_NOFOLLOW で開くため (シンボリックリンクの先を切り詰めない)
+libc = "0.2"
+
 [profile.release]
 opt-level = "z"
 lto = true
