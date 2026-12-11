@@ -89,6 +89,10 @@ impl Github {
         let resp = self.get(&url, "application/octet-stream")?;
         if (300..400).contains(&resp.status()) {
             let loc = resp.header("Location").ok_or_else(|| anyhow!("リダイレクト先がありません"))?.to_string();
+            // 署名付きURLは https のみ。平文へ下げるリダイレクトは追わない。
+            if !loc.starts_with("https://") {
+                bail!("ダウンロードのリダイレクト先が https ではありません");
+            }
             // 署名付きURL。認証ヘッダは付けない。
             let r = self
                 .agent
@@ -106,7 +110,8 @@ impl Github {
             std::fs::create_dir_all(p)?;
         }
         let mut reader = self.open_asset(repo, asset)?;
-        let mut file = std::fs::File::create(dest).with_context(|| format!("作成できません: {}", dest.display()))?;
+        // 作業フォルダに残ったファイルやシンボリックリンクを辿らないよう、新規に作る
+        let mut file = crate::install::create_new_file(dest)?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut total = 0u64;
@@ -137,6 +142,15 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// リリースのアセット名を、作業フォルダ内のファイル名として使えるか確かめる。
+/// 区切りを含む名前 (リリース情報が壊れている/意図的に細工されている場合) で作業フォルダの外へ書かない。
+pub fn asset_file_name(name: &str) -> Result<&str> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        bail!("アセット名をファイル名として使えません: {name:?}");
+    }
+    Ok(name)
+}
+
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
@@ -149,4 +163,17 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         h.update(&buf[..n]);
     }
     Ok(hex(&h.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_names_are_file_names_only() {
+        assert_eq!(asset_file_name("app-linux-x64").unwrap(), "app-linux-x64");
+        for bad in ["", ".", "..", "../etc/passwd", "a/b", "a\\b", "a\0b"] {
+            assert!(asset_file_name(bad).is_err(), "{bad:?}");
+        }
+    }
 }

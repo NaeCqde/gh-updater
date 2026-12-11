@@ -28,6 +28,8 @@ pub fn run(cfg: &Config, su: &SelfUpdate, gh: &Github, state: &mut State, work_d
     let src = &cfg.source[&su.source];
     let rel = gh.release(&src.repo, src.release.as_deref())?;
     let asset = rel.assets.iter().find(|a| a.name == src.asset).with_context(|| format!("リリース {} に {} がありません", rel.tag_name, src.asset))?;
+    // アセット名は作業フォルダ内のファイル名として使う
+    github::asset_file_name(&asset.name)?;
     let expected = gh.expected_sha256(&src.repo, &rel, asset)?;
     let exe = std::env::current_exe().context("自分の実行ファイルの場所を取得できません")?;
 
@@ -62,7 +64,7 @@ pub fn run(cfg: &Config, su: &SelfUpdate, gh: &Github, state: &mut State, work_d
     // 実行ファイルの隣に用意し、確実に動くものだけを置換する (別アーキの取り違え等を防ぐ)
     let staged = sibling(&exe, ".updater-new");
     let prepared = (|| -> Result<()> {
-        std::fs::copy(&dl, &staged).with_context(|| format!("コピー失敗: {}", staged.display()))?;
+        install::copy_new(&dl, &staged).with_context(|| format!("コピー失敗: {}", staged.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
