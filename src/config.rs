@@ -48,6 +48,8 @@ fn default_interval() -> String {
 pub struct Providers {
     #[serde(default)]
     pub github: GithubProvider,
+    #[serde(default)]
+    pub gitlab: GitlabProvider,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -59,17 +61,86 @@ pub struct GithubProvider {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Source {
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    pub repo: String,
-    pub asset: String,
-    /// タグ指定。省略時は最新リリース。
-    pub release: Option<String>,
+pub struct GitlabProvider {
+    #[serde(default)]
+    pub token: String,
+    /// 自己ホストの GitLab。末尾の `/` は無視する。
+    #[serde(default = "default_gitlab_host")]
+    pub host: String,
 }
 
-fn default_provider() -> String {
-    "github".into()
+impl Default for GitlabProvider {
+    fn default() -> Self {
+        GitlabProvider {
+            token: String::new(),
+            host: default_gitlab_host(),
+        }
+    }
+}
+
+fn default_gitlab_host() -> String {
+    "https://gitlab.com".into()
+}
+
+/// 配布元。`source.<名前>.kind` で指定する (省略時は github)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Github,
+    Gitlab,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Github => "github",
+            Kind::Gitlab => "gitlab",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Kind> {
+        match s.trim() {
+            "github" => Some(Kind::Github),
+            "gitlab" => Some(Kind::Gitlab),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// 配布元。省略時は github。
+    #[serde(default)]
+    pub kind: Option<Kind>,
+    /// 旧形式 (`kind` の別名)。
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// kind = "github": "owner/repo"
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// kind = "gitlab": "group/project"
+    #[serde(default)]
+    pub project: Option<String>,
+    pub asset: String,
+    /// kind = "github": タグ指定。省略時は最新リリース。
+    #[serde(default)]
+    pub release: Option<String>,
+    /// kind = "gitlab": タグ指定。省略時は最新リリース (`/releases` を新しい順で 1 件)。
+    #[serde(default)]
+    pub tag: Option<String>,
+}
+
+impl Source {
+    pub fn kind(&self) -> Kind {
+        self.kind.unwrap_or_default()
+    }
+
+    /// 取得する版のタグ (GitHub は `release`、GitLab は `tag`)。
+    pub fn tag(&self) -> Option<&str> {
+        self.tag.as_deref().or(self.release.as_deref())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,20 +205,66 @@ pub enum Service {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("設定を読めません: {}", path.display()))?;
-        let cfg: Config = toml::from_str(&text).with_context(|| format!("設定の文法エラー: {}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("設定を読めません: {}", path.display()))?;
+        let cfg: Config = toml::from_str(&text)
+            .with_context(|| format!("設定の文法エラー: {}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }
 
     fn validate(&self) -> Result<()> {
         parse_duration(&self.updater.interval)?;
+        let host = self.provider.gitlab.host.trim();
+        if !host.starts_with("https://") && !host.starts_with("http://") {
+            bail!("provider.gitlab.host は http(s):// で始めてください: {host:?}");
+        }
         for (name, s) in &self.source {
-            if s.provider != "github" {
-                bail!("source.{name}: provider \"{}\" は未対応 (github のみ)", s.provider);
+            let kind = s.kind();
+            if let Some(p) = s.provider.as_deref() {
+                match Kind::parse(p) {
+                    Some(k) if k == kind => {}
+                    Some(_) => bail!(
+                        "source.{name}: provider \"{p}\" と kind \"{}\" が食い違っています",
+                        kind.as_str()
+                    ),
+                    None => bail!("source.{name}: provider \"{p}\" は未対応 (github / gitlab)"),
+                }
             }
-            if !s.repo.contains('/') {
-                bail!("source.{name}: repo は owner/repo 形式にしてください");
+            if s.release.is_some() && s.tag.is_some() {
+                bail!("source.{name}: release と tag は同時に指定できません (github は release、gitlab は tag)");
+            }
+            match kind {
+                Kind::Github => {
+                    let repo = s.repo.as_deref().with_context(|| {
+                        format!("source.{name}: kind = \"github\" には repo が必要です")
+                    })?;
+                    if !repo.contains('/') {
+                        bail!("source.{name}: repo は owner/repo 形式にしてください");
+                    }
+                    if s.project.is_some() {
+                        bail!("source.{name}: kind = \"github\" では project ではなく repo を使ってください");
+                    }
+                    if s.tag.is_some() {
+                        bail!(
+                            "source.{name}: kind = \"github\" のタグは release で指定してください"
+                        );
+                    }
+                }
+                Kind::Gitlab => {
+                    let project = s.project.as_deref().with_context(|| {
+                        format!("source.{name}: kind = \"gitlab\" には project が必要です")
+                    })?;
+                    if !project.contains('/') {
+                        bail!("source.{name}: project は group/project 形式にしてください");
+                    }
+                    if s.repo.is_some() {
+                        bail!("source.{name}: kind = \"gitlab\" では repo ではなく project を使ってください");
+                    }
+                    if s.release.is_some() {
+                        bail!("source.{name}: kind = \"gitlab\" のタグは tag で指定してください");
+                    }
+                }
             }
         }
         if let Some(su) = &self.self_update {
@@ -161,7 +278,11 @@ impl Config {
                 bail!("target \"{}\" が重複しています", t.name);
             }
             if !self.source.contains_key(&t.source) {
-                bail!("target \"{}\": source \"{}\" が定義されていません", t.name, t.source);
+                bail!(
+                    "target \"{}\": source \"{}\" が定義されていません",
+                    t.name,
+                    t.source
+                );
             }
             if t.copy.is_empty() {
                 bail!("target \"{}\": copy が空です", t.name);
@@ -175,7 +296,9 @@ impl Config {
 pub fn parse_duration(s: &str) -> Result<Duration> {
     let s = s.trim();
     let (num, unit) = s.split_at(s.len().saturating_sub(1));
-    let n: u64 = num.parse().with_context(|| format!("時間の指定が不正です: {s:?}"))?;
+    let n: u64 = num
+        .parse()
+        .with_context(|| format!("時間の指定が不正です: {s:?}"))?;
     let secs = match unit {
         "s" => n,
         "m" => n * 60,
@@ -195,11 +318,23 @@ pub fn detect_platform() -> &'static str {
         "windows-x64"
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "macos-arm64"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "x86_64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "x86_64"
+    )) {
         "linux-x64-musl"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "aarch64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "aarch64"
+    )) {
         "linux-arm64-musl"
-    } else if cfg!(all(target_os = "linux", target_env = "musl", target_arch = "riscv64")) {
+    } else if cfg!(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_arch = "riscv64"
+    )) {
         "linux-riscv64-musl"
     } else {
         "unsupported"
@@ -222,7 +357,12 @@ mod tests {
 
     #[test]
     fn real_config_files_parse() {
-        for f in ["updater.mac.toml", "updater.windows.toml", "updater.nanokvm.toml", "updater.webarena.toml"] {
+        for f in [
+            "updater.mac.toml",
+            "updater.windows.toml",
+            "updater.nanokvm.toml",
+            "updater.webarena.toml",
+        ] {
             let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(f);
             Config::load(&p).unwrap_or_else(|e| panic!("{f}: {e:#}"));
         }
